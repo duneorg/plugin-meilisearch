@@ -133,39 +133,51 @@ export function createMeilisearchEngine(
     // ── update ───────────────────────────────────────────────────────────────
 
     /**
-     * Apply a content change: delete the documents of pages that are gone and put
-     * the changed ones, instead of listing, reading and uploading everything. The
-     * index, its settings and the other documents are left alone.
+     * Apply a content change. Every route that changed gets its documents put
+     * again from the current pages, as `build()` makes them, and its id deleted
+     * only when no current page or record needs it. Documents of other routes, the
+     * index and its settings are left alone: no id listing, no settings request.
+     *
+     * Language variants share a route and so a document id, and which variant
+     * the document shows depends on all of them, so a change to one puts them all
+     * (in page order, the last one wins, as in a full sync).
      */
     async update(changes: SearchChanges): Promise<void> {
       pages = changes.pages;
       try {
         const indexed = (p: PageIndex) => p.published && !!p.route;
-        // Ids a current page or record still needs: a removed or unpublished page that
-        // shares its route with one of them (language variants do) must not take it away.
-        const wanted = new Set<string>();
+
+        const routes = new Set<string>();
+        for (const p of [...changes.remove, ...changes.upsert]) {
+          if (p.route) routes.add(p.route);
+        }
+        for (
+          const r of [...changes.injected.remove, ...changes.injected.upsert]
+        ) {
+          routes.add(r.route);
+        }
+
+        const docs = [];
         for (const p of changes.pages) {
-          if (indexed(p)) wanted.add(routeToId(p.route));
+          if (!indexed(p) || !routes.has(p.route)) continue;
+          docs.push(
+            pageToDocument({ ...p, body: loadText ? await loadText(p) : "" }),
+          );
         }
-        for (const r of changes.injected.all) wanted.add(routeToId(r.route));
+        for (const r of changes.injected.all) {
+          if (routes.has(r.route)) docs.push(injectedRecordToDocument(r));
+        }
 
-        const gone = new Set<string>();
-        for (const p of changes.remove) {
-          if (p.route) gone.add(routeToId(p.route));
+        // Ids a current page or record still needs, whatever its route: the id is a lossy
+        // function of the route, so two routes can share one.
+        const needed = new Set<string>();
+        for (const p of changes.pages) {
+          if (indexed(p)) needed.add(routeToId(p.route));
         }
-        for (const p of changes.upsert) {
-          if (!indexed(p) && p.route) gone.add(routeToId(p.route));
-        }
-        for (const r of changes.injected.remove) gone.add(routeToId(r.route));
-        const stale = [...gone].filter((id) => !wanted.has(id));
-
-        const docs = await Promise.all(
-          changes.upsert.filter(indexed).map(async (p) => {
-            const body = loadText ? await loadText(p) : "";
-            return pageToDocument({ ...p, body });
-          }),
+        for (const r of changes.injected.all) needed.add(routeToId(r.route));
+        const stale = [...routes].map(routeToId).filter((id) =>
+          !needed.has(id)
         );
-        docs.push(...changes.injected.upsert.map(injectedRecordToDocument));
 
         for (let i = 0; i < stale.length; i += BATCH) {
           await client.deleteDocuments(stale.slice(i, i + BATCH));

@@ -109,13 +109,46 @@ Deno.test("update: removed and unpublished pages are deleted, then changed ones 
   });
 });
 
-Deno.test("update: a document another current page still needs is not deleted", async () => {
+Deno.test("update: a variant taken down leaves the document of the one still published", async () => {
   await withMeili(async (calls) => {
-    // The English page is removed; the German one shares its route (and so its id).
+    // /x has an English and a German page and the stored document is the German one.
+    // The German page is unpublished: the document has to become the English one.
+    const en = page("x", { language: "en" });
+    const de = page("x", { language: "de", published: false });
+    await engine().update!(changes([en, de], { upsert: [de] }));
+    assertEquals(calls.map((c) => `${c.method} ${c.path}`), [
+      "PUT /indexes/content/documents",
+    ]);
+    const docs = calls[0].body as {
+      id: string;
+      language: string;
+      body: string;
+    }[];
+    assertEquals(docs.map((d) => [d.id, d.language, d.body]), [[
+      "x",
+      "en",
+      "body of /x",
+    ]]);
+  });
+});
+
+Deno.test("update: one variant edited puts all of them, the last in page order shows", async () => {
+  await withMeili(async (calls) => {
     const en = page("x", { language: "en" }),
       de = page("x", { language: "de" });
-    await engine().update!(changes([de], { remove: [en] }));
-    assertEquals(calls, []);
+    await engine().update!(changes([en, de], { upsert: [en] }));
+    const docs = calls[0].body as { language: string }[];
+    assertEquals(docs.map((d) => d.language), ["en", "de"]);
+  });
+});
+
+Deno.test("update: the only page of a route removed deletes its document", async () => {
+  await withMeili(async (calls) => {
+    await engine().update!(changes([], { remove: [page("x")] }));
+    assertEquals(calls.map((c) => `${c.method} ${c.path}`), [
+      "POST /indexes/content/documents/delete-batch",
+    ]);
+    assertEquals(calls[0].body, ["x"]);
   });
 });
 
