@@ -22,6 +22,7 @@ import type {
   FacetCounts,
   InjectedSearchRecord,
   PageIndex,
+  SearchChanges,
   SearchEngine,
   SearchFilter,
   SearchOptions,
@@ -33,6 +34,7 @@ import { extractExcerpt } from "./excerpt.ts";
 import {
   injectedRecordToDocument,
   pageToDocument,
+  routeToId,
   syncDocuments,
 } from "./sync.ts";
 import type { MeilisearchEngineOptions } from "./types.ts";
@@ -80,6 +82,9 @@ const DEFAULT_SETTINGS = {
   },
 };
 
+// Documents per request, as in syncDocuments().
+const BATCH = 500;
+
 /**
  * Create a Meilisearch-backed search engine implementing Dune's `SearchEngine`.
  */
@@ -121,6 +126,55 @@ export function createMeilisearchEngine(
       } catch (err) {
         // Dune retries a failed build in the background and falls back to its
         // built-in engine; only errors retrying cannot fix are marked as such.
+        throw classifyBuildError(err);
+      }
+    },
+
+    // ── update ───────────────────────────────────────────────────────────────
+
+    /**
+     * Apply a content change: delete the documents of pages that are gone and put
+     * the changed ones, instead of listing, reading and uploading everything. The
+     * index, its settings and the other documents are left alone.
+     */
+    async update(changes: SearchChanges): Promise<void> {
+      pages = changes.pages;
+      try {
+        const indexed = (p: PageIndex) => p.published && !!p.route;
+        // Ids a current page or record still needs: a removed or unpublished page that
+        // shares its route with one of them (language variants do) must not take it away.
+        const wanted = new Set<string>();
+        for (const p of changes.pages) {
+          if (indexed(p)) wanted.add(routeToId(p.route));
+        }
+        for (const r of changes.injected.all) wanted.add(routeToId(r.route));
+
+        const gone = new Set<string>();
+        for (const p of changes.remove) {
+          if (p.route) gone.add(routeToId(p.route));
+        }
+        for (const p of changes.upsert) {
+          if (!indexed(p) && p.route) gone.add(routeToId(p.route));
+        }
+        for (const r of changes.injected.remove) gone.add(routeToId(r.route));
+        const stale = [...gone].filter((id) => !wanted.has(id));
+
+        const docs = await Promise.all(
+          changes.upsert.filter(indexed).map(async (p) => {
+            const body = loadText ? await loadText(p) : "";
+            return pageToDocument({ ...p, body });
+          }),
+        );
+        docs.push(...changes.injected.upsert.map(injectedRecordToDocument));
+
+        for (let i = 0; i < stale.length; i += BATCH) {
+          await client.deleteDocuments(stale.slice(i, i + BATCH));
+        }
+        for (let i = 0; i < docs.length; i += BATCH) {
+          await client.putDocuments(docs.slice(i, i + BATCH));
+        }
+      } catch (err) {
+        // Dune rebuilds in full on its next retry; only errors retrying cannot fix are marked.
         throw classifyBuildError(err);
       }
     },
