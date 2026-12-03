@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`update()`: Dune sends only what changed (duneorg/dune#226).** After a save,
+  a Dune release that calls `update()` tells the engine which pages and records
+  were added, changed or removed. The engine deletes and puts just those
+  documents, instead of listing every id, reading every page and uploading every
+  document again (about 17 MB for 4500 pages) plus a settings request. Older
+  Dune versions keep calling `rebuild()`.
+
+### Changed
+
+- Depends on `@dune/plugin-api` 2.1.0 (exact), for `SearchEngine.update`.
+
 ## [1.4.0] — 2026-11-13
 
 ### Changed

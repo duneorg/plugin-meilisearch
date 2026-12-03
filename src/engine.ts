@@ -22,6 +22,7 @@ import type {
   FacetCounts,
   InjectedSearchRecord,
   PageIndex,
+  SearchChanges,
   SearchEngine,
   SearchFilter,
   SearchOptions,
@@ -33,6 +34,7 @@ import { extractExcerpt } from "./excerpt.ts";
 import {
   injectedRecordToDocument,
   pageToDocument,
+  routeToId,
   syncDocuments,
 } from "./sync.ts";
 import type { MeilisearchEngineOptions } from "./types.ts";
@@ -80,6 +82,9 @@ const DEFAULT_SETTINGS = {
   },
 };
 
+// Documents per request, as in syncDocuments().
+const BATCH = 500;
+
 /**
  * Create a Meilisearch-backed search engine implementing Dune's `SearchEngine`.
  */
@@ -121,6 +126,67 @@ export function createMeilisearchEngine(
       } catch (err) {
         // Dune retries a failed build in the background and falls back to its
         // built-in engine; only errors retrying cannot fix are marked as such.
+        throw classifyBuildError(err);
+      }
+    },
+
+    // ── update ───────────────────────────────────────────────────────────────
+
+    /**
+     * Apply a content change. Every route that changed gets its documents put
+     * again from the current pages, as `build()` makes them, and its id deleted
+     * only when no current page or record needs it. Documents of other routes, the
+     * index and its settings are left alone: no id listing, no settings request.
+     *
+     * Language variants share a route and so a document id, and which variant
+     * the document shows depends on all of them, so a change to one puts them all
+     * (in page order, the last one wins, as in a full sync).
+     */
+    async update(changes: SearchChanges): Promise<void> {
+      pages = changes.pages;
+      try {
+        const indexed = (p: PageIndex) => p.published && !!p.route;
+
+        const routes = new Set<string>();
+        for (const p of [...changes.remove, ...changes.upsert]) {
+          if (p.route) routes.add(p.route);
+        }
+        for (
+          const r of [...changes.injected.remove, ...changes.injected.upsert]
+        ) {
+          routes.add(r.route);
+        }
+
+        const docs = [];
+        for (const p of changes.pages) {
+          if (!indexed(p) || !routes.has(p.route)) continue;
+          docs.push(
+            pageToDocument({ ...p, body: loadText ? await loadText(p) : "" }),
+          );
+        }
+        for (const r of changes.injected.all) {
+          if (routes.has(r.route)) docs.push(injectedRecordToDocument(r));
+        }
+
+        // Ids a current page or record still needs, whatever its route: the id is a lossy
+        // function of the route, so two routes can share one.
+        const needed = new Set<string>();
+        for (const p of changes.pages) {
+          if (indexed(p)) needed.add(routeToId(p.route));
+        }
+        for (const r of changes.injected.all) needed.add(routeToId(r.route));
+        const stale = [...routes].map(routeToId).filter((id) =>
+          !needed.has(id)
+        );
+
+        for (let i = 0; i < stale.length; i += BATCH) {
+          await client.deleteDocuments(stale.slice(i, i + BATCH));
+        }
+        for (let i = 0; i < docs.length; i += BATCH) {
+          await client.putDocuments(docs.slice(i, i + BATCH));
+        }
+      } catch (err) {
+        // Dune rebuilds in full on its next retry; only errors retrying cannot fix are marked.
         throw classifyBuildError(err);
       }
     },
