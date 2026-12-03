@@ -1,13 +1,13 @@
 {
   "version": "5",
   "specifiers": {
-    "jsr:@dune/plugin-api@^1.2.0": "1.2.0",
+    "jsr:@dune/plugin-api@2.1.0": "2.1.0",
     "jsr:@std/assert@1": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14"
   },
   "jsr": {
-    "@dune/plugin-api@1.2.0": {
-      "integrity": "99e6c3c5b4fc7646e1cd3327f7f7ace0e23340836684b5536b45a2db0c9c2bf1"
+    "@dune/plugin-api@2.1.0": {
+      "integrity": "7ec6ef67d1889ee8a7a6c59108ec21239013a1f7f310219404833db3d48abfa0"
     },
     "@std/assert@1.0.19": {
       "integrity": "eaada96ee120cb980bc47e040f82814d786fe8162ecc53c91d8df60b8755991e",
@@ -21,7 +21,7 @@
   },
   "workspace": {
     "dependencies": [
-      "jsr:@dune/plugin-api@^1.2.0",
+      "jsr:@dune/plugin-api@2.1.0",
       "jsr:@std/assert@1"
     ]
   }
